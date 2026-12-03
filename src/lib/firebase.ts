@@ -13,6 +13,8 @@ import {
   collection,
   addDoc,
   getDocs,
+  deleteDoc,
+  doc,
   query,
   orderBy,
   serverTimestamp,
@@ -174,6 +176,16 @@ export async function fetchQuizResults(): Promise<QuizResultRecord[]> {
   });
 
   return results;
+}
+
+export async function deleteQuizResult(resultId: string): Promise<void> {
+  await deleteDoc(doc(db, 'quizResults', resultId));
+}
+
+export async function deleteQuizResultsByIds(resultIds: string[]): Promise<void> {
+  await Promise.all(
+    resultIds.map((id) => deleteDoc(doc(db, 'quizResults', id)))
+  );
 }
 
 export { onAuthStateChanged, type User };

@@ -6,9 +6,12 @@ import {
   Filter,
   AlertCircle,
   ClipboardList,
+  Trash2,
 } from 'lucide-react';
 import { Story } from '../types/story';
 import {
+  deleteQuizResult,
+  deleteQuizResultsByIds,
   fetchQuizResults,
   formatDurationMMSS,
   QuizResultRecord,
@@ -48,6 +51,13 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedStoryId, setSelectedStoryId] = useState<string>('all');
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
+  const [isClearingAll, setIsClearingAll] = useState<boolean>(false);
+  const [pendingConfirm, setPendingConfirm] = useState<
+    | { type: 'single'; record: QuizResultRecord }
+    | { type: 'all'; ids: string[] }
+    | null
+  >(null);
 
   const loadResults = async () => {
     setLoading(true);
@@ -160,6 +170,52 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingConfirm) return;
+    setError(null);
+
+    if (pendingConfirm.type === 'single') {
+      const targetId = pendingConfirm.record.id;
+      setPendingConfirm(null);
+      setDeletingIds((prev) => new Set(prev).add(targetId));
+      try {
+        await deleteQuizResult(targetId);
+        setResults((prev) => prev.filter((r) => r.id !== targetId));
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to delete quiz result from Firestore.'
+        );
+      } finally {
+        setDeletingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(targetId);
+          return next;
+        });
+      }
+      return;
+    }
+
+    const idsToDelete = pendingConfirm.ids;
+    setPendingConfirm(null);
+    setIsClearingAll(true);
+    try {
+      await deleteQuizResultsByIds(idsToDelete);
+      const deletedSet = new Set(idsToDelete);
+      setResults((prev) => prev.filter((r) => !deletedSet.has(r.id)));
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to clear quiz results from Firestore.'
+      );
+      void loadResults();
+    } finally {
+      setIsClearingAll(false);
+    }
   };
 
   return (
@@ -275,6 +331,34 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
       {/* Results Table */}
       <div className="overflow-hidden rounded-2xl border border-amber-200/80 bg-[#FFFDF9] shadow-xs">
+        {/* Table Toolbar with Clear All Logs on top right */}
+        {!loading && results.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200/80 bg-[#FFFDF9] px-4 py-2.5">
+            <p className="text-xs font-medium text-stone-500">
+              Showing{' '}
+              <span className="font-mono font-semibold text-stone-800 tabular-nums">
+                {filteredResults.length}
+              </span>{' '}
+              {filteredResults.length === 1 ? 'attempt' : 'attempts'}
+              {selectedStoryId !== 'all' && ` (${results.length} total)`}
+            </p>
+            <button
+              type="button"
+              onClick={() =>
+                setPendingConfirm({
+                  type: 'all',
+                  ids: results.map((r) => r.id),
+                })
+              }
+              disabled={isClearingAll || results.length === 0}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50/70 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 hover:border-rose-300 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>{isClearingAll ? 'Clearing...' : 'Clear All Logs'}</span>
+            </button>
+          </div>
+        )}
+
         {loading ? (
           <div className="py-16 text-center text-sm text-stone-500">
             Loading student attempts...
@@ -301,6 +385,9 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                   <th className="px-4 py-3">Score</th>
                   <th className="px-4 py-3">Time Taken</th>
                   <th className="px-4 py-3">Completed At</th>
+                  <th className="px-4 py-3 text-right">
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-amber-100 text-sm">
@@ -309,10 +396,14 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                     row.totalQuestions > 0
                       ? Math.round((row.score / row.totalQuestions) * 100)
                       : null;
+                  const isRowDeleting =
+                    isClearingAll || deletingIds.has(row.id);
                   return (
                     <tr
                       key={row.id}
-                      className="hover:bg-amber-50/50 transition-colors"
+                      className={`hover:bg-amber-50/50 transition-colors ${
+                        isRowDeleting ? 'opacity-50' : ''
+                      }`}
                     >
                       <td className="px-4 py-3 align-middle">
                         <div className="font-semibold text-stone-900">
@@ -343,6 +434,20 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                       <td className="px-4 py-3 align-middle text-stone-600 whitespace-nowrap">
                         {formatCompletedAt(row.completedAt)}
                       </td>
+                      <td className="px-4 py-3 align-middle text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPendingConfirm({ type: 'single', record: row })
+                          }
+                          disabled={isRowDeleting}
+                          aria-label={`Delete result for ${row.studentName} on ${row.storyTitle}`}
+                          title="Delete result"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-stone-400 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </td>
                     </tr>
                   );
                 })}
@@ -351,6 +456,83 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
           </div>
         )}
       </div>
+
+      {/* Confirmation Prompt Modal */}
+      {pendingConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/50 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-confirm-title"
+          onClick={() => setPendingConfirm(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-amber-200 bg-[#FFFDF9] p-5 sm:p-6 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-700">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <div>
+                <h2
+                  id="delete-confirm-title"
+                  className="font-serif-display text-lg font-bold text-stone-900"
+                >
+                  {pendingConfirm.type === 'single'
+                    ? 'Delete quiz result?'
+                    : 'Clear all quiz logs?'}
+                </h2>
+                <p className="mt-1 text-sm text-stone-600 leading-relaxed">
+                  {pendingConfirm.type === 'single' ? (
+                    <>
+                      This will permanently remove{' '}
+                      <span className="font-semibold text-stone-900">
+                        {pendingConfirm.record.studentName}
+                      </span>
+                      &rsquo;s attempt on{' '}
+                      <span className="font-semibold text-stone-900">
+                        {pendingConfirm.record.storyTitle}
+                      </span>{' '}
+                      ({pendingConfirm.record.score}/
+                      {pendingConfirm.record.totalQuestions}) from Firestore.
+                    </>
+                  ) : (
+                    <>
+                      This will permanently delete all{' '}
+                      <span className="font-semibold text-stone-900">
+                        {pendingConfirm.ids.length}
+                      </span>{' '}
+                      quiz result{' '}
+                      {pendingConfirm.ids.length === 1 ? 'log' : 'logs'} from
+                      Firestore. This action cannot be undone.
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setPendingConfirm(null)}
+                className="min-h-[40px] rounded-xl border border-stone-200 bg-white px-4 py-2 text-sm font-semibold text-stone-700 hover:bg-stone-50 transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmDelete()}
+                className="min-h-[40px] rounded-xl bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700 transition-colors cursor-pointer"
+              >
+                {pendingConfirm.type === 'single'
+                  ? 'Delete Result'
+                  : 'Clear All Logs'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
